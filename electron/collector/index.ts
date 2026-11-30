@@ -39,15 +39,18 @@ export class CollectorManager {
   private status: CollectorStatus;
   private onMetricsCb: (snapshot: MetricsSnapshot) => void;
   private onStatusCb: (status: CollectorStatus) => void;
+  private getAppMemoryCb?: () => number;
 
   constructor(
     config: MonitorConfig,
     onMetrics: (snapshot: MetricsSnapshot) => void,
     onStatus: (status: CollectorStatus) => void,
+    getAppMemory?: () => number,
   ) {
     this.config = config;
     this.onMetricsCb = onMetrics;
     this.onStatusCb = onStatus;
+    this.getAppMemoryCb = getAppMemory;
     this.status = {
       state: 'starting',
       mode: config.source.mode,
@@ -119,7 +122,9 @@ export class CollectorManager {
 
   private handlePayload(raw: RawGlancesPayload): void {
     this.lastRaw = raw;
-    const snapshot = normalizeGlancesPayload(raw, this.config);
+    const electronMemBytes =
+      this.config.modules.appMem && this.getAppMemoryCb ? this.getAppMemoryCb() : null;
+    const snapshot = normalizeGlancesPayload(raw, this.config, electronMemBytes);
     this.latestSnapshot = snapshot;
     this.onMetricsCb(snapshot);
   }

@@ -40,6 +40,13 @@ function mergeConfig(raw: Partial<MonitorConfig> | null | undefined): MonitorCon
     selectedSensors: Array.isArray(input.selectedSensors)
       ? input.selectedSensors.filter((s): s is string => typeof s === 'string')
       : DEFAULT_CONFIG.selectedSensors,
+    topProcessCount: input.topProcessCount === 10 ? 10 : 5,
+    topProcessView:
+      input.topProcessView === 'cpu' ||
+      input.topProcessView === 'mem' ||
+      input.topProcessView === 'both'
+        ? input.topProcessView
+        : DEFAULT_CONFIG.topProcessView,
   };
 }
 

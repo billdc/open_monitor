@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AppWindow,
   Check,
   Columns2,
   Copy,
@@ -8,6 +9,7 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  ListOrdered,
   MemoryStick,
   Minus,
   Moon,
@@ -79,6 +81,20 @@ const MODULE_META: {
     desc: 'Linux 含 CPU/主板/硬盘/GPU，Windows 含 GPU 温度',
     darkIcon: <Thermometer className="h-4 w-4 text-orange-400" />,
     lightIcon: <Thermometer className="h-4 w-4 text-orange-600" />,
+  },
+  {
+    key: 'appMem',
+    label: '本应用内存',
+    desc: '展示当前悬浮窗与本地采集器自身占用的内存大小',
+    darkIcon: <AppWindow className="h-4 w-4 text-indigo-400" />,
+    lightIcon: <AppWindow className="h-4 w-4 text-indigo-600" />,
+  },
+  {
+    key: 'topProcesses',
+    label: '进程占用排行',
+    desc: '仅纵向卡片展示 CPU / 内存占用 Top 5 或 Top 10 程序',
+    darkIcon: <ListOrdered className="h-4 w-4 text-sky-400" />,
+    lightIcon: <ListOrdered className="h-4 w-4 text-sky-600" />,
   },
 ];
 
@@ -478,6 +494,74 @@ export const SettingsApp: React.FC = () => {
                     })}
                   </div>
                 )}
+              </section>
+
+              <section className={`rounded-xl border p-3.5 flex flex-col gap-3 ${ui.card}`}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className={`text-xs font-medium ${ui.heading}`}>进程占用排行设置（纵向卡片）</h3>
+                    <p className={`text-[11px] ${ui.muted}`}>
+                      按程序名称自动归并多进程，仅在纵向卡片布局下采集和显示
+                    </p>
+                  </div>
+                  {config.layout === 'horizontal' && (
+                    <button
+                      type="button"
+                      onClick={() => patchConfig({ layout: 'vertical' })}
+                      className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium ${ui.btnSecondary}`}
+                    >
+                      切换为纵向卡片
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs ${ui.muted}`}>排行数量</span>
+                    <div className="flex gap-1.5">
+                      {([5, 10] as const).map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => patchConfig({ topProcessCount: n })}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                            config.topProcessCount === n
+                              ? 'bg-sky-500 text-white'
+                              : ui.chipIdle
+                          }`}
+                        >
+                          Top {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs ${ui.muted}`}>显示内容</span>
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          ['both', 'CPU + 内存'],
+                          ['cpu', '仅 CPU'],
+                          ['mem', '仅内存'],
+                        ] as const
+                      ).map(([view, label]) => (
+                        <button
+                          key={view}
+                          type="button"
+                          onClick={() => patchConfig({ topProcessView: view })}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                            config.topProcessView === view
+                              ? 'bg-sky-500 text-white'
+                              : ui.chipIdle
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </section>
             </div>
           )}

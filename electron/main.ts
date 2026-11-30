@@ -404,7 +404,7 @@ function registerIpcHandlers(): void {
   ipcMain.on('widget:resize', (_event, size: { width: number; height: number }) => {
     if (!widgetWindow || widgetWindow.isDestroyed()) return;
     const width = Math.max(120, Math.min(1400, Math.ceil(size.width)));
-    const height = Math.max(32, Math.min(900, Math.ceil(size.height)));
+    const height = Math.max(32, Math.min(1200, Math.ceil(size.height)));
     const bounds = widgetWindow.getBounds();
     if (Math.abs(bounds.width - width) >= 2 || Math.abs(bounds.height - height) >= 2) {
       widgetWindow.setBounds(
@@ -448,6 +448,14 @@ app.on('second-instance', () => {
   }
 });
 
+function getElectronMemoryBytes(): number {
+  let totalKb = 0;
+  for (const metric of app.getAppMetrics()) {
+    totalKb += metric.memory?.workingSetSize ?? 0;
+  }
+  return totalKb * 1024;
+}
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   nativeTheme.themeSource = config.theme;
@@ -457,6 +465,7 @@ app.whenReady().then(() => {
     config,
     (snapshot: MetricsSnapshot) => broadcast('metrics:update', snapshot),
     (status: CollectorStatus) => broadcast('collector:status-changed', status),
+    getElectronMemoryBytes,
   );
   collector.start();
 

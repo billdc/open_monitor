@@ -2,6 +2,8 @@ export type LayoutMode = 'horizontal' | 'vertical';
 export type ThemeMode = 'dark' | 'light';
 export type SourceMode = 'local' | 'api';
 export type DisplayServer = 'windows' | 'wayland' | 'x11' | 'other';
+export type TopProcessCount = 5 | 10;
+export type TopProcessView = 'both' | 'cpu' | 'mem';
 
 export interface EnabledModules {
   cpu: boolean;
@@ -10,6 +12,8 @@ export interface EnabledModules {
   disk: boolean;
   temp: boolean;
   gpu: boolean;
+  appMem: boolean;
+  topProcesses: boolean;
 }
 
 export interface SourceConfig {
@@ -33,6 +37,8 @@ export interface MonitorConfig {
   networkInterface: string; // 'auto' or exact interface name
   diskDevice: string; // 'all' or exact disk name
   selectedSensors: string[]; // empty means auto pick
+  topProcessCount: TopProcessCount;
+  topProcessView: TopProcessView;
   source: SourceConfig;
 }
 
@@ -79,6 +85,25 @@ export interface TempSensor {
   source: 'sensor' | 'gpu';
 }
 
+export interface AppMemoryMetrics {
+  totalBytes: number;
+  electronBytes: number;
+  collectorBytes: number;
+}
+
+export interface ProcessItem {
+  name: string;
+  count: number;
+  cpuPercent: number;
+  memPercent: number;
+  rssBytes: number;
+}
+
+export interface TopProcessesMetrics {
+  byCpu: ProcessItem[];
+  byMem: ProcessItem[];
+}
+
 export interface MetricsSnapshot {
   timestamp: number;
   cpu: CpuMetrics | null;
@@ -87,6 +112,8 @@ export interface MetricsSnapshot {
   disk: DiskMetrics | null;
   gpus: GpuMetrics[];
   sensors: TempSensor[];
+  appMem: AppMemoryMetrics | null;
+  topProcesses: TopProcessesMetrics | null;
 }
 
 export interface CollectorStatus {
@@ -138,10 +165,14 @@ export const DEFAULT_CONFIG: MonitorConfig = {
     disk: true,
     temp: true,
     gpu: true,
+    appMem: false,
+    topProcesses: true,
   },
   networkInterface: 'auto',
   diskDevice: 'all',
   selectedSensors: [],
+  topProcessCount: 5,
+  topProcessView: 'both',
   source: {
     mode: 'local',
     apiUrl: 'http://127.0.0.1:61208',

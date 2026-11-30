@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AppWindow,
   ArrowDown,
   ArrowUp,
   Columns2,
   Cpu,
   HardDrive,
+  ListOrdered,
   Lock,
   MemoryStick,
   Moon,
@@ -18,6 +20,7 @@ import {
 import {
   formatBytes,
   formatPercent,
+  formatProcessCpu,
   formatSpeed,
   formatTemp,
   getThresholdLevel,
@@ -29,7 +32,9 @@ import {
   type CollectorStatus,
   type MetricsSnapshot,
   type MonitorConfig,
+  type ProcessItem,
   type TempSensor,
+  type TopProcessView,
 } from '../shared/types';
 import { Sparkline } from './Sparkline';
 
@@ -156,7 +161,16 @@ export const WidgetApp: React.FC = () => {
     notifySize();
 
     return () => observer.disconnect();
-  }, [config.layout, config.compact, config.showSparklines, config.modules, metrics, status]);
+  }, [
+    config.layout,
+    config.compact,
+    config.showSparklines,
+    config.modules,
+    config.topProcessCount,
+    config.topProcessView,
+    metrics,
+    status,
+  ]);
 
   const sensors = useMemo(
     () =>
@@ -193,6 +207,13 @@ export const WidgetApp: React.FC = () => {
         gpuIcon: 'text-teal-600',
         diskIcon: 'text-amber-600',
         tempIcon: 'text-orange-600',
+        appIcon: 'text-indigo-600',
+        procIcon: 'text-sky-600',
+        cpuTag: 'text-sky-700',
+        memTag: 'text-violet-700',
+        pillActive: 'bg-sky-500/15 text-sky-700 font-semibold',
+        pillIdle: 'text-slate-500 hover:bg-slate-900/8 hover:text-slate-800',
+        countBadge: 'text-slate-400',
         rxIcon: 'text-emerald-600',
         rxText: 'text-emerald-700',
         txIcon: 'text-cyan-600',
@@ -224,6 +245,13 @@ export const WidgetApp: React.FC = () => {
         gpuIcon: 'text-teal-400',
         diskIcon: 'text-amber-400',
         tempIcon: 'text-orange-400',
+        appIcon: 'text-indigo-400',
+        procIcon: 'text-sky-400',
+        cpuTag: 'text-sky-300',
+        memTag: 'text-violet-300',
+        pillActive: 'bg-sky-500/25 text-sky-200 font-semibold',
+        pillIdle: 'text-slate-400 hover:bg-white/10 hover:text-slate-200',
+        countBadge: 'text-slate-500',
         rxIcon: 'text-emerald-400',
         rxText: 'text-emerald-300',
         txIcon: 'text-cyan-400',
@@ -300,13 +328,68 @@ export const WidgetApp: React.FC = () => {
     void window.monitorAPI?.openSettings();
   };
 
+  const setTopProcessView = (view: TopProcessView) => {
+    void window.monitorAPI?.updateConfig({ topProcessView: view });
+  };
+
+  const toggleTopProcessCount = () => {
+    void window.monitorAPI?.updateConfig({
+      topProcessCount: config.topProcessCount === 10 ? 5 : 10,
+    });
+  };
+
+  const renderProcessList = (items: ProcessItem[], mode: 'cpu' | 'mem') => {
+    if (items.length === 0) {
+      return <div className={`text-[10px] ${t.muted}`}>暂无数据</div>;
+    }
+    return (
+      <div className="flex flex-col gap-0.5">
+        {items.map((item, idx) => {
+          const level =
+            mode === 'cpu'
+              ? getThresholdLevel(item.cpuPercent, 25, 50)
+              : getThresholdLevel(item.memPercent, 15, 30);
+          return (
+            <div
+              key={`${mode}-${item.name}-${idx}`}
+              title={`${item.name}${item.count > 1 ? ` (${item.count} 个进程)` : ''} · CPU ${item.cpuPercent.toFixed(1)}% · 内存 ${formatBytes(item.rssBytes)} (${item.memPercent.toFixed(1)}%)`}
+              className="flex items-center justify-between gap-1.5 leading-tight"
+            >
+              <div className="flex min-w-0 items-center gap-1">
+                <span className={`w-3.5 shrink-0 text-right tabular-nums text-[10px] ${t.muted}`}>
+                  {idx + 1}
+                </span>
+                <span className={`truncate text-[11px] ${t.value}`}>{item.name}</span>
+                {item.count > 1 && (
+                  <span className={`shrink-0 tabular-nums text-[9px] ${t.countBadge}`}>
+                    ×{item.count}
+                  </span>
+                )}
+              </div>
+              <span
+                className={`shrink-0 tabular-nums text-[11px] font-medium ${thresholdTextClass(
+                  level,
+                  config.theme,
+                )}`}
+              >
+                {mode === 'cpu' ? formatProcessCpu(item.cpuPercent) : formatBytes(item.rssBytes)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const hasAnyEnabled =
     config.modules.cpu ||
     config.modules.mem ||
     config.modules.network ||
     config.modules.disk ||
     config.modules.temp ||
-    config.modules.gpu;
+    config.modules.gpu ||
+    config.modules.appMem ||
+    (!isHorizontal && config.modules.topProcesses);
 
   const isWaiting = !metrics;
 
@@ -515,6 +598,23 @@ export const WidgetApp: React.FC = () => {
               ))}
             </div>
           )}
+
+          {config.modules.appMem && metrics.appMem && (
+            <div
+              title={
+                metrics.appMem.collectorBytes > 0
+                  ? `本应用内存：${formatBytes(metrics.appMem.totalBytes)}（界面 ${formatBytes(metrics.appMem.electronBytes)} + 采集器 ${formatBytes(metrics.appMem.collectorBytes)}）`
+                  : `本应用内存：${formatBytes(metrics.appMem.totalBytes)}`
+              }
+              className="flex items-center gap-1.5 px-2 first:pl-1 last:pr-1"
+            >
+              <AppWindow className={`h-3.5 w-3.5 shrink-0 ${t.appIcon}`} />
+              <span className={`text-[10px] ${t.muted}`}>APP</span>
+              <span className={`tabular-nums font-semibold ${t.value}`}>
+                {formatBytes(metrics.appMem.totalBytes)}
+              </span>
+            </div>
+          )}
         </div>
       ) : (
         /* ==================== VERTICAL CARD LAYOUT ==================== */
@@ -691,6 +791,106 @@ export const WidgetApp: React.FC = () => {
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {config.modules.appMem && metrics.appMem && (
+            <div
+              title={
+                metrics.appMem.collectorBytes > 0
+                  ? `界面 ${formatBytes(metrics.appMem.electronBytes)} + 采集器 ${formatBytes(metrics.appMem.collectorBytes)}`
+                  : `界面 ${formatBytes(metrics.appMem.electronBytes)}`
+              }
+              className={`flex items-center justify-between border-t pt-1.5 ${t.dividerTop}`}
+            >
+              <div className={`flex min-w-0 items-center gap-1.5 ${t.label}`}>
+                <AppWindow className={`h-3.5 w-3.5 shrink-0 ${t.appIcon}`} />
+                <span className="font-medium">本应用</span>
+                {!config.compact && metrics.appMem.collectorBytes > 0 && (
+                  <span className={`truncate tabular-nums text-[10px] ${t.muted}`}>
+                    含采集 {formatBytes(metrics.appMem.collectorBytes)}
+                  </span>
+                )}
+              </div>
+              <span className={`shrink-0 tabular-nums font-semibold ${t.value}`}>
+                {formatBytes(metrics.appMem.totalBytes)}
+              </span>
+            </div>
+          )}
+
+          {config.modules.topProcesses && (
+            <div className={`flex flex-col gap-1.5 border-t pt-1.5 ${t.dividerTop}`}>
+              <div className="flex items-center justify-between gap-1">
+                <div className={`flex items-center gap-1 ${t.label}`}>
+                  <ListOrdered className={`h-3.5 w-3.5 shrink-0 ${t.procIcon}`} />
+                  <span className="font-medium">进程排行</span>
+                </div>
+                <div
+                  data-no-drag="true"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="no-drag flex items-center gap-0.5 text-[10px]"
+                >
+                  {(
+                    [
+                      ['both', '全'],
+                      ['cpu', 'CPU'],
+                      ['mem', '内存'],
+                    ] as const
+                  ).map(([view, label]) => (
+                    <button
+                      key={view}
+                      type="button"
+                      onClick={() => setTopProcessView(view)}
+                      className={`cursor-pointer rounded px-1 py-0.5 transition-colors ${
+                        config.topProcessView === view ? t.pillActive : t.pillIdle
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={toggleTopProcessCount}
+                    title="点击切换 Top 5 / Top 10"
+                    className={`cursor-pointer rounded px-1 py-0.5 tabular-nums transition-colors ${t.pillActive}`}
+                  >
+                    T{config.topProcessCount}
+                  </button>
+                </div>
+              </div>
+
+              {!metrics.topProcesses ? (
+                <div className={`text-[10px] ${t.muted}`}>正在采集进程排行…</div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {(config.topProcessView === 'both' || config.topProcessView === 'cpu') && (
+                    <div className="flex flex-col gap-0.5">
+                      {config.topProcessView === 'both' && (
+                        <div className={`text-[10px] font-semibold ${t.cpuTag}`}>
+                          CPU Top {config.topProcessCount}
+                        </div>
+                      )}
+                      {renderProcessList(metrics.topProcesses.byCpu, 'cpu')}
+                    </div>
+                  )}
+
+                  {(config.topProcessView === 'both' || config.topProcessView === 'mem') && (
+                    <div
+                      className={`flex flex-col gap-0.5 ${
+                        config.topProcessView === 'both' ? `border-t pt-1 ${t.dividerTop}` : ''
+                      }`}
+                    >
+                      {config.topProcessView === 'both' && (
+                        <div className={`text-[10px] font-semibold ${t.memTag}`}>
+                          内存 Top {config.topProcessCount}
+                        </div>
+                      )}
+                      {renderProcessList(metrics.topProcesses.byMem, 'mem')}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

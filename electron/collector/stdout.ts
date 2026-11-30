@@ -147,6 +147,9 @@ export function getRequiredPlugins(config: MonitorConfig): string[] {
   if (config.modules.gpu) {
     plugins.add('gpu');
   }
+  if (config.modules.topProcesses && config.layout === 'vertical') {
+    plugins.add('processlist');
+  }
   if (plugins.size === 0) {
     plugins.add('cpu');
   }

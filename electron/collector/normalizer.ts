@@ -1,4 +1,5 @@
 import type {
+  AppMemoryMetrics,
   CpuMetrics,
   DiskMetrics,
   GpuMetrics,
@@ -6,7 +7,9 @@ import type {
   MetricsSnapshot,
   MonitorConfig,
   NetworkMetrics,
+  ProcessItem,
   TempSensor,
+  TopProcessesMetrics,
 } from '../../src/shared/types';
 
 const VIRTUAL_NET_PATTERNS = [
@@ -88,11 +91,20 @@ export interface RawGlancesPayload {
   diskio?: Record<string, unknown>[] | null;
   sensors?: Record<string, unknown>[] | null;
   gpu?: Record<string, unknown>[] | null;
+  processlist?: Record<string, unknown>[] | null;
+  self_rss?: number | null;
+}
+
+function cleanProcessName(rawName: string): string {
+  const trimmed = rawName.trim();
+  const stripped = trimmed.replace(/\.exe$/i, '');
+  return stripped || trimmed;
 }
 
 export function normalizeGlancesPayload(
   raw: RawGlancesPayload,
   config: MonitorConfig,
+  electronMemBytes: number | null = null,
 ): MetricsSnapshot {
   const cpu: CpuMetrics | null =
     raw.cpu && typeof raw.cpu === 'object'
@@ -257,6 +269,97 @@ export function normalizeGlancesPayload(
     }
   }
 
+  let appMem: AppMemoryMetrics | null = null;
+  if (electronMemBytes !== null && Number.isFinite(electronMemBytes) && electronMemBytes > 0) {
+    const collectorBytes = Math.max(0, toNum(raw.self_rss, 0));
+    appMem = {
+      totalBytes: electronMemBytes + collectorBytes,
+      electronBytes: electronMemBytes,
+      collectorBytes,
+    };
+  }
+
+  let topProcesses: TopProcessesMetrics | null = null;
+  if (Array.isArray(raw.processlist)) {
+    const cores = cpu?.cores ?? 1;
+    const totalMemBytes = mem?.total ?? 0;
+    const grouped = new Map<
+      string,
+      {
+        name: string;
+        count: number;
+        cpuPercent: number;
+        memPercent: number;
+        rssBytes: number;
+        maxRss: number;
+      }
+    >();
+
+    for (const item of raw.processlist) {
+      if (!item || typeof item !== 'object') continue;
+      const pid = toNum(item.pid, -1);
+      if (pid === 0) continue;
+      const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!rawName) continue;
+      const lowerRaw = rawName.toLowerCase();
+      if (lowerRaw === 'system idle process' || lowerRaw === 'idle') continue;
+
+      const displayName = cleanProcessName(rawName);
+      const key = displayName.toLowerCase();
+      const count = Math.max(1, Math.round(toNum(item.count, 1)));
+      const memInfo =
+        item.memory_info && typeof item.memory_info === 'object'
+          ? (item.memory_info as Record<string, unknown>)
+          : null;
+      const rssBytes = Math.max(0, toNum(item.rss, 0) || toNum(memInfo?.rss, 0));
+      const rawCpu = Math.max(0, toNum(item.cpu_percent, 0));
+      const cpuPercent = item.cpu_normalized === true ? rawCpu : rawCpu / cores;
+      let memPercent = Math.max(0, toNum(item.memory_percent, 0));
+      if (memPercent === 0 && totalMemBytes > 0 && rssBytes > 0) {
+        memPercent = (rssBytes / totalMemBytes) * 100;
+      }
+
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, {
+          name: displayName,
+          count,
+          cpuPercent,
+          memPercent,
+          rssBytes,
+          maxRss: rssBytes,
+        });
+      } else {
+        existing.count += count;
+        existing.cpuPercent += cpuPercent;
+        existing.memPercent += memPercent;
+        existing.rssBytes += rssBytes;
+        if (rssBytes > existing.maxRss) {
+          existing.maxRss = rssBytes;
+          existing.name = displayName;
+        }
+      }
+    }
+
+    const items: ProcessItem[] = Array.from(grouped.values()).map((g) => ({
+      name: g.name,
+      count: g.count,
+      cpuPercent: Math.min(100, Math.max(0, g.cpuPercent)),
+      memPercent: Math.min(100, Math.max(0, g.memPercent)),
+      rssBytes: g.rssBytes,
+    }));
+
+    const limit = config.topProcessCount === 10 ? 10 : 5;
+    const byCpu = [...items]
+      .sort((a, b) => b.cpuPercent - a.cpuPercent || b.rssBytes - a.rssBytes)
+      .slice(0, limit);
+    const byMem = [...items]
+      .sort((a, b) => b.rssBytes - a.rssBytes || b.memPercent - a.memPercent)
+      .slice(0, limit);
+
+    topProcesses = { byCpu, byMem };
+  }
+
   return {
     timestamp: Date.now(),
     cpu,
@@ -265,5 +368,7 @@ export function normalizeGlancesPayload(
     disk,
     gpus,
     sensors,
+    appMem,
+    topProcesses,
   };
 }

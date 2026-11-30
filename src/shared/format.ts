@@ -17,16 +17,25 @@ export function formatSpeed(bytesPerSec: number): string {
 
 export function formatBytes(bytes: number): string {
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe === 0) return '0M';
   const gb = safe / (1024 ** 3);
   if (gb >= 100) return `${gb.toFixed(0)}G`;
   if (gb >= 1) return `${gb.toFixed(1)}G`;
   const mb = safe / (1024 ** 2);
+  if (mb < 1) return '<1M';
   return `${Math.round(mb)}M`;
 }
 
 export function formatPercent(value: number): string {
   const safe = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
   return `${safe >= 99.5 ? '100' : safe.toFixed(0)}%`;
+}
+
+export function formatProcessCpu(value: number): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  if (safe >= 99.5) return '100%';
+  if (safe >= 10) return `${safe.toFixed(0)}%`;
+  return `${safe.toFixed(1)}%`;
 }
 
 export function formatTemp(value: number): string {
