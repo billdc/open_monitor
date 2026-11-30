@@ -15,12 +15,38 @@ export function getConfigPath(): string {
   return path.join(app.getPath('userData'), 'config.json');
 }
 
+function detectDefaultLanguage(): 'zh' | 'en' {
+  try {
+    const locale = (app.getLocale?.() || '').toLowerCase();
+    return locale.startsWith('zh') ? 'zh' : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
 function mergeConfig(raw: Partial<MonitorConfig> | null | undefined): MonitorConfig {
   const input = raw ?? {};
+  const language =
+    input.language === 'zh' || input.language === 'en'
+      ? input.language
+      : detectDefaultLanguage();
   return {
     ...DEFAULT_CONFIG,
     ...input,
+    language,
     theme: input.theme === 'light' ? 'light' : 'dark',
+    showTrafficTotals:
+      typeof input.showTrafficTotals === 'boolean'
+        ? input.showTrafficTotals
+        : DEFAULT_CONFIG.showTrafficTotals,
+    trafficTotalMode:
+      input.trafficTotalMode === 'boot' || input.trafficTotalMode === 'session'
+        ? input.trafficTotalMode
+        : DEFAULT_CONFIG.trafficTotalMode,
+    detailedTemp:
+      typeof input.detailedTemp === 'boolean'
+        ? input.detailedTemp
+        : DEFAULT_CONFIG.detailedTemp,
     opacity:
       typeof input.opacity === 'number' && Number.isFinite(input.opacity)
         ? Math.max(0.2, Math.min(1, input.opacity))

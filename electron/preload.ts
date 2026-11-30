@@ -12,6 +12,7 @@ const api: MonitorAPI = {
   getStatus: () => ipcRenderer.invoke('collector:status'),
   getLatestMetrics: () => ipcRenderer.invoke('collector:latest'),
   restartCollector: () => ipcRenderer.invoke('collector:restart'),
+  resetTrafficTotals: () => ipcRenderer.invoke('collector:reset-totals'),
   openSettings: () => ipcRenderer.invoke('window:open-settings'),
   minimizeSettings: () => ipcRenderer.invoke('window:minimize-settings'),
   closeSettings: () => ipcRenderer.invoke('window:close-settings'),

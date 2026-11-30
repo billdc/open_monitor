@@ -287,10 +287,15 @@ def main() -> int:
 
     stats = GlancesStats(config=config, args=g_args)
     self_proc = psutil.Process()
+    cpu_count = max(1, os.cpu_count() or 1)
     proc_sampler = create_process_sampler() if want_processlist else None
 
     # Prime baseline counters for network/disk/process CPU rates
     stats.update()
+    try:
+        self_proc.cpu_percent(interval=None)
+    except Exception:
+        pass
     if proc_sampler is not None:
         try:
             proc_sampler.sample()
@@ -323,6 +328,10 @@ def main() -> int:
 
         try:
             payload["self_rss"] = int(self_proc.memory_info().rss)
+            payload["self_cpu"] = round(
+                min(100.0, max(0.0, float(self_proc.cpu_percent(interval=None)) / cpu_count)),
+                2,
+            )
         except Exception:
             pass
 

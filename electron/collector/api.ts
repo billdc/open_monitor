@@ -1,3 +1,4 @@
+import { getTranslations } from '../../src/shared/i18n';
 import type { MonitorConfig } from '../../src/shared/types';
 import type { RawGlancesPayload } from './normalizer';
 import { getRequiredPlugins } from './stdout';
@@ -29,7 +30,8 @@ export class ApiGlancesCollector {
     this.stopped = false;
     this.apiVersion = null;
     const baseUrl = this.getBaseUrl();
-    this.callbacks.onStatus('starting', '正在连接 Glances REST API…', baseUrl);
+    const tr = getTranslations(this.config.language).collector;
+    this.callbacks.onStatus('starting', tr.connectingApi, baseUrl);
     void this.tick();
   }
 
@@ -44,6 +46,18 @@ export class ApiGlancesCollector {
   private getBaseUrl(): string {
     const raw = (this.config.source.apiUrl || 'http://127.0.0.1:61208').trim();
     return raw.replace(/\/+$/, '');
+  }
+
+  private validateBaseUrl(baseUrl: string): void {
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      throw new Error(getTranslations(this.config.language).collector.apiInvalidUrl);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(getTranslations(this.config.language).collector.apiInvalidUrl);
+    }
   }
 
   private getHeaders(): Record<string, string> {
@@ -84,15 +98,17 @@ export class ApiGlancesCollector {
         // Try next version
       }
     }
-    throw new Error('无法访问 /api/4 或 /api/5，请确认 Glances 已以 -w/-s 模式运行');
+    throw new Error(getTranslations(this.config.language).collector.apiVersionError);
   }
 
   private async tick(): Promise<void> {
     if (this.stopped || this.inFlight) return;
     this.inFlight = true;
     const baseUrl = this.getBaseUrl();
+    const tr = getTranslations(this.config.language).collector;
 
     try {
+      this.validateBaseUrl(baseUrl);
       if (this.apiVersion === null) {
         this.apiVersion = await this.detectApiVersion(baseUrl);
       }
@@ -121,12 +137,12 @@ export class ApiGlancesCollector {
       }
 
       if (okCount === 0) {
-        throw new Error('接口返回为空，连接可能已断开');
+        throw new Error(tr.apiEmptyError);
       }
 
       this.callbacks.onStatus(
         'connected',
-        `已连接 Glances API v${this.apiVersion}`,
+        tr.apiConnected(this.apiVersion),
         baseUrl,
         this.apiVersion,
       );
@@ -134,7 +150,7 @@ export class ApiGlancesCollector {
     } catch (err) {
       this.apiVersion = null;
       const msg = err instanceof Error ? err.message : String(err);
-      this.callbacks.onStatus('reconnecting', `连接失败: ${msg}`, baseUrl);
+      this.callbacks.onStatus('reconnecting', tr.apiFailed(msg), baseUrl);
     } finally {
       this.inFlight = false;
       if (!this.stopped) {

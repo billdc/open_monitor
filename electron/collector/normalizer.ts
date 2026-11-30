@@ -8,6 +8,7 @@ import type {
   MonitorConfig,
   NetworkMetrics,
   ProcessItem,
+  TempCategory,
   TempSensor,
   TopProcessesMetrics,
 } from '../../src/shared/types';
@@ -50,6 +51,11 @@ function toNum(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+function toNullableNum(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return null;
+}
+
 function extractRate(
   item: Record<string, unknown>,
   rateKey: string,
@@ -60,8 +66,6 @@ function extractRate(
   if (typeof direct === 'number' && Number.isFinite(direct)) {
     return Math.max(0, direct);
   }
-  // Only fall back to delta/elapsed when gauge is present and strictly larger than delta
-  // (avoids treating cumulative boot counters on the very first frame as 1-second speed)
   const gauge = toNum(item[gaugeKey], 0);
   const delta = toNum(item[deltaKey], 0);
   const elapsed = toNum(item.time_since_update, 0);
@@ -72,16 +76,39 @@ function extractRate(
 }
 
 function isPartitionOfExistingDisk(name: string, allDisks: Set<string>): boolean {
-  // nvme0n1p1 -> nvme0n1
   const nvmeMatch = name.match(/^(nvme\d+n\d+)p\d+$/);
   if (nvmeMatch && allDisks.has(nvmeMatch[1])) return true;
-  // mmcblk0p1 -> mmcblk0
   const mmcMatch = name.match(/^(mmcblk\d+)p\d+$/);
   if (mmcMatch && allDisks.has(mmcMatch[1])) return true;
-  // sda1 -> sda, vda1 -> vda, xvda1 -> xvda
   const sdMatch = name.match(/^([a-z]+)\d+$/);
   if (sdMatch && allDisks.has(sdMatch[1])) return true;
   return false;
+}
+
+function classifySensorCategory(label: string, rawType: string, source: 'sensor' | 'gpu'): TempCategory {
+  if (source === 'gpu') return 'gpu';
+  const t = rawType.toLowerCase();
+  const l = label.toLowerCase();
+  if (
+    t.includes('hdd') ||
+    t.includes('disk') ||
+    /nvme|ssd|hdd|composite|drivetemp|smart|sata|sd[a-z]\b|disk|drive|samsung|kioxia|wdc|seagate|crucial|sandisk|kingston|hynix|micron|intel_ssd/.test(
+      l,
+    )
+  ) {
+    return 'disk';
+  }
+  if (
+    /cpu|package|core\s*\d*|tctl|tdie|tccd|k10temp|coretemp|zenpower|ryzen|intel|amd|soc|processor|ccd\d/.test(
+      l,
+    )
+  ) {
+    return 'cpu';
+  }
+  if (/gpu|nvidia|amdgpu|radeon|edge|junction|hotspot|mem_temp/.test(l)) {
+    return 'gpu';
+  }
+  return 'other';
 }
 
 export interface RawGlancesPayload {
@@ -93,6 +120,96 @@ export interface RawGlancesPayload {
   gpu?: Record<string, unknown>[] | null;
   processlist?: Record<string, unknown>[] | null;
   self_rss?: number | null;
+  self_cpu?: number | null;
+}
+
+export interface AppSelfUsage {
+  bytes: number;
+  cpuPercent: number;
+}
+
+interface CounterTrack {
+  prevA: number | null;
+  prevB: number | null;
+  accA: number;
+  accB: number;
+  lastTs: number;
+}
+
+export class CollectorRuntimeState {
+  netCounters = new Map<string, CounterTrack>();
+  diskCounters = new Map<string, CounterTrack>();
+  sensorPeaks = new Map<string, number>();
+
+  resetTrafficTotals(): void {
+    for (const track of this.netCounters.values()) {
+      track.accA = 0;
+      track.accB = 0;
+    }
+    for (const track of this.diskCounters.values()) {
+      track.accA = 0;
+      track.accB = 0;
+    }
+  }
+
+  resetAll(): void {
+    this.netCounters.clear();
+    this.diskCounters.clear();
+    this.sensorPeaks.clear();
+  }
+
+  updateCounter(
+    map: Map<string, CounterTrack>,
+    key: string,
+    gaugeA: number,
+    gaugeB: number,
+    rateA: number,
+    rateB: number,
+    now: number,
+    advance: boolean,
+  ): { accA: number; accB: number } {
+    const existing = map.get(key);
+    const hasGauge = gaugeA > 0 || gaugeB > 0;
+    if (!existing) {
+      const initial: CounterTrack = {
+        prevA: hasGauge ? gaugeA : null,
+        prevB: hasGauge ? gaugeB : null,
+        accA: 0,
+        accB: 0,
+        lastTs: now,
+      };
+      map.set(key, initial);
+      return { accA: 0, accB: 0 };
+    }
+
+    if (!advance) {
+      return { accA: existing.accA, accB: existing.accB };
+    }
+
+    const dtSec = Math.max(0, Math.min(15, (now - existing.lastTs) / 1000));
+    if (hasGauge) {
+      if (existing.prevA !== null && gaugeA >= existing.prevA) {
+        existing.accA += gaugeA - existing.prevA;
+      }
+      if (existing.prevB !== null && gaugeB >= existing.prevB) {
+        existing.accB += gaugeB - existing.prevB;
+      }
+      existing.prevA = gaugeA;
+      existing.prevB = gaugeB;
+    } else if (dtSec > 0) {
+      existing.accA += Math.max(0, rateA) * dtSec;
+      existing.accB += Math.max(0, rateB) * dtSec;
+    }
+    existing.lastTs = now;
+    return { accA: existing.accA, accB: existing.accB };
+  }
+
+  recordSensorPeak(id: string, value: number): number {
+    const prev = this.sensorPeaks.get(id);
+    const peak = prev !== undefined ? Math.max(prev, value) : value;
+    this.sensorPeaks.set(id, peak);
+    return peak;
+  }
 }
 
 function cleanProcessName(rawName: string): string {
@@ -104,8 +221,12 @@ function cleanProcessName(rawName: string): string {
 export function normalizeGlancesPayload(
   raw: RawGlancesPayload,
   config: MonitorConfig,
-  electronMemBytes: number | null = null,
+  appUsage: AppSelfUsage | null = null,
+  runtimeState?: CollectorRuntimeState,
+  advanceCounters = true,
 ): MetricsSnapshot {
+  const now = Date.now();
+
   const cpu: CpuMetrics | null =
     raw.cpu && typeof raw.cpu === 'object'
       ? {
@@ -135,6 +256,28 @@ export function normalizeGlancesPayload(
       .map((i) => String(i.interface_name))
       .filter((name) => !isLoopbackInterface(name));
 
+    // Update session counters for all non-loopback interfaces so switching interfaces keeps history
+    if (runtimeState) {
+      for (const item of valid) {
+        const name = String(item.interface_name);
+        if (isLoopbackInterface(name)) continue;
+        const rx = extractRate(item, 'bytes_recv_rate_per_sec', 'bytes_recv', 'bytes_recv_gauge');
+        const tx = extractRate(item, 'bytes_sent_rate_per_sec', 'bytes_sent', 'bytes_sent_gauge');
+        const rxGauge = Math.max(0, toNum(item.bytes_recv_gauge, 0));
+        const txGauge = Math.max(0, toNum(item.bytes_sent_gauge, 0));
+        runtimeState.updateCounter(
+          runtimeState.netCounters,
+          name,
+          rxGauge,
+          txGauge,
+          rx,
+          tx,
+          now,
+          advanceCounters,
+        );
+      }
+    }
+
     let chosen: Record<string, unknown>[];
     if (config.networkInterface && config.networkInterface !== 'auto') {
       chosen = valid.filter((i) => i.interface_name === config.networkInterface);
@@ -150,19 +293,35 @@ export function normalizeGlancesPayload(
 
     let rxRate = 0;
     let txRate = 0;
+    let rxTotal = 0;
+    let txTotal = 0;
     const activeInterfaces: string[] = [];
 
     for (const item of chosen) {
+      const name = String(item.interface_name);
       const rx = extractRate(item, 'bytes_recv_rate_per_sec', 'bytes_recv', 'bytes_recv_gauge');
       const tx = extractRate(item, 'bytes_sent_rate_per_sec', 'bytes_sent', 'bytes_sent_gauge');
       rxRate += rx;
       txRate += tx;
-      activeInterfaces.push(String(item.interface_name));
+
+      if (config.trafficTotalMode === 'boot') {
+        rxTotal += Math.max(0, toNum(item.bytes_recv_gauge, 0));
+        txTotal += Math.max(0, toNum(item.bytes_sent_gauge, 0));
+      } else if (runtimeState) {
+        const track = runtimeState.netCounters.get(name);
+        if (track) {
+          rxTotal += track.accA;
+          txTotal += track.accB;
+        }
+      }
+      activeInterfaces.push(name);
     }
 
     network = {
       rxRate,
       txRate,
+      rxTotal,
+      txTotal,
       activeInterfaces,
       allInterfaces,
     };
@@ -180,6 +339,26 @@ export function normalizeGlancesPayload(
     const diskSet = new Set(diskNames);
     const physicalNames = diskNames.filter((n) => !isPartitionOfExistingDisk(n, diskSet));
 
+    if (runtimeState) {
+      for (const item of valid) {
+        const name = String(item.disk_name);
+        const r = extractRate(item, 'read_bytes_rate_per_sec', 'read_bytes', 'read_bytes_gauge');
+        const w = extractRate(item, 'write_bytes_rate_per_sec', 'write_bytes', 'write_bytes_gauge');
+        const rGauge = Math.max(0, toNum(item.read_bytes_gauge, 0));
+        const wGauge = Math.max(0, toNum(item.write_bytes_gauge, 0));
+        runtimeState.updateCounter(
+          runtimeState.diskCounters,
+          name,
+          rGauge,
+          wGauge,
+          r,
+          w,
+          now,
+          advanceCounters,
+        );
+      }
+    }
+
     let chosen: Record<string, unknown>[];
     if (config.diskDevice && config.diskDevice !== 'all') {
       chosen = valid.filter((d) => d.disk_name === config.diskDevice);
@@ -190,14 +369,30 @@ export function normalizeGlancesPayload(
 
     let readRate = 0;
     let writeRate = 0;
+    let readTotal = 0;
+    let writeTotal = 0;
     for (const item of chosen) {
+      const name = String(item.disk_name);
       readRate += extractRate(item, 'read_bytes_rate_per_sec', 'read_bytes', 'read_bytes_gauge');
       writeRate += extractRate(item, 'write_bytes_rate_per_sec', 'write_bytes', 'write_bytes_gauge');
+
+      if (config.trafficTotalMode === 'boot') {
+        readTotal += Math.max(0, toNum(item.read_bytes_gauge, 0));
+        writeTotal += Math.max(0, toNum(item.write_bytes_gauge, 0));
+      } else if (runtimeState) {
+        const track = runtimeState.diskCounters.get(name);
+        if (track) {
+          readTotal += track.accA;
+          writeTotal += track.accB;
+        }
+      }
     }
 
     disk = {
       readRate,
       writeRate,
+      readTotal,
+      writeTotal,
       allDisks: physicalNames.length > 0 ? physicalNames : diskNames,
     };
   }
@@ -243,12 +438,18 @@ export function normalizeGlancesPayload(
       const value = toNum(s.value, Number.NaN);
       if (!Number.isFinite(value) || value <= -30 || value >= 150) continue;
       const label = String(s.label ?? 'Sensor').trim() || 'Sensor';
+      const id = `sensor:${label}`;
+      const peak = runtimeState ? runtimeState.recordSensorPeak(id, value) : value;
       sensors.push({
-        id: `sensor:${label}`,
+        id,
         label,
         value,
+        peak,
         unit: unit.replace('°', '') || 'C',
         source: 'sensor',
+        category: classifySensorCategory(label, type, 'sensor'),
+        warning: toNullableNum(s.warning),
+        critical: toNullableNum(s.critical),
       });
     }
   }
@@ -259,23 +460,34 @@ export function normalizeGlancesPayload(
         .replace(/^NVIDIA\s+GeForce\s+/i, '')
         .replace(/^AMD\s+Radeon\s+/i, '')
         .trim();
+      const id = `gpu:${g.id}`;
+      const peak = runtimeState ? runtimeState.recordSensorPeak(id, g.temp) : g.temp;
       sensors.push({
-        id: `gpu:${g.id}`,
+        id,
         label: gpus.length > 1 ? `GPU ${shortName}` : 'GPU',
         value: g.temp,
+        peak,
         unit: 'C',
         source: 'gpu',
+        category: 'gpu',
+        warning: null,
+        critical: null,
       });
     }
   }
 
   let appMem: AppMemoryMetrics | null = null;
-  if (electronMemBytes !== null && Number.isFinite(electronMemBytes) && electronMemBytes > 0) {
+  if (appUsage && Number.isFinite(appUsage.bytes) && appUsage.bytes > 0) {
     const collectorBytes = Math.max(0, toNum(raw.self_rss, 0));
+    const electronCpuPercent = Math.max(0, Math.min(100, toNum(appUsage.cpuPercent, 0)));
+    const collectorCpuPercent = Math.max(0, Math.min(100, toNum(raw.self_cpu, 0)));
     appMem = {
-      totalBytes: electronMemBytes + collectorBytes,
-      electronBytes: electronMemBytes,
+      totalBytes: appUsage.bytes + collectorBytes,
+      electronBytes: appUsage.bytes,
       collectorBytes,
+      cpuPercent: Math.min(100, electronCpuPercent + collectorCpuPercent),
+      electronCpuPercent,
+      collectorCpuPercent,
     };
   }
 
@@ -361,7 +573,7 @@ export function normalizeGlancesPayload(
   }
 
   return {
-    timestamp: Date.now(),
+    timestamp: now,
     cpu,
     mem,
     network,

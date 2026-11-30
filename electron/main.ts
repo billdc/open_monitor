@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   app,
@@ -11,8 +12,10 @@ import {
   shell,
   Tray,
 } from 'electron';
+import { getTranslations } from '../src/shared/i18n';
 import type { CollectorStatus, MetricsSnapshot, MonitorConfig } from '../src/shared/types';
 import { CollectorManager } from './collector';
+import type { AppSelfUsage } from './collector/normalizer';
 import { getConfigPath, loadConfig, saveConfig } from './config';
 
 // Set stable app name / Linux WM_CLASS before ready
@@ -110,8 +113,8 @@ function applyAlwaysOnTop(win: BrowserWindow, enabled: boolean): void {
 }
 
 function createWidgetWindow(): void {
-  const initWidth = config.layout === 'horizontal' ? 540 : 246;
-  const initHeight = config.layout === 'horizontal' ? 50 : 260;
+  const initWidth = config.layout === 'horizontal' ? 540 : 254;
+  const initHeight = config.layout === 'horizontal' ? 50 : 280;
   const pos = clampPositionToDisplays(config.windowPosition, initWidth, initHeight);
 
   const win = new BrowserWindow({
@@ -137,7 +140,7 @@ function createWidgetWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -184,12 +187,13 @@ function openSettingsWindow(): void {
     return;
   }
 
+  const tr = getTranslations(config.language);
   const win = new BrowserWindow({
-    width: 680,
-    height: 640,
+    width: 700,
+    height: 660,
     minWidth: 580,
     minHeight: 520,
-    title: 'Floating Monitor 设置',
+    title: tr.settings.title,
     frame: false,
     transparent: true,
     thickFrame: false,
@@ -202,7 +206,7 @@ function openSettingsWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -229,6 +233,7 @@ function broadcast(channel: string, payload: unknown): void {
 function applyConfigUpdate(patch: Partial<MonitorConfig>): MonitorConfig {
   const prevTheme = config.theme;
   const prevTop = config.alwaysOnTop;
+  const prevLang = config.language;
   const next: MonitorConfig = {
     ...config,
     ...patch,
@@ -239,6 +244,10 @@ function applyConfigUpdate(patch: Partial<MonitorConfig>): MonitorConfig {
 
   if (config.theme !== prevTheme) {
     nativeTheme.themeSource = config.theme;
+  }
+
+  if (config.language !== prevLang && settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.setTitle(getTranslations(config.language).settings.title);
   }
 
   if (config.alwaysOnTop !== prevTop && widgetWindow && !widgetWindow.isDestroyed()) {
@@ -253,11 +262,13 @@ function applyConfigUpdate(patch: Partial<MonitorConfig>): MonitorConfig {
 
 function rebuildTrayMenu(): void {
   if (!tray) return;
+  const tr = getTranslations(config.language).tray;
+  tray.setToolTip(tr.tooltip);
   const visible = Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible());
 
   const menu = Menu.buildFromTemplate([
     {
-      label: visible ? '隐藏悬浮窗' : '显示悬浮窗',
+      label: visible ? tr.hideWidget : tr.showWidget,
       click: () => {
         if (!widgetWindow || widgetWindow.isDestroyed()) {
           createWidgetWindow();
@@ -272,7 +283,9 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: `切换布局（当前：${config.layout === 'horizontal' ? '横向条' : '纵向卡'}）`,
+      label: tr.switchLayout(
+        config.layout === 'horizontal' ? tr.layoutHorizontal : tr.layoutVertical,
+      ),
       click: () => {
         applyConfigUpdate({
           layout: config.layout === 'horizontal' ? 'vertical' : 'horizontal',
@@ -280,7 +293,7 @@ function rebuildTrayMenu(): void {
       },
     },
     {
-      label: `切换主题（当前：${config.theme === 'light' ? '浅色' : '深色'}）`,
+      label: tr.switchTheme(config.theme === 'light' ? tr.themeLight : tr.themeDark),
       click: () => {
         applyConfigUpdate({
           theme: config.theme === 'light' ? 'dark' : 'light',
@@ -288,7 +301,15 @@ function rebuildTrayMenu(): void {
       },
     },
     {
-      label: '窗口置顶',
+      label: tr.switchLanguage,
+      click: () => {
+        applyConfigUpdate({
+          language: config.language === 'zh' ? 'en' : 'zh',
+        });
+      },
+    },
+    {
+      label: tr.alwaysOnTop,
       type: 'checkbox',
       checked: config.alwaysOnTop,
       click: (item) => {
@@ -296,7 +317,7 @@ function rebuildTrayMenu(): void {
       },
     },
     {
-      label: '锁定位置',
+      label: tr.lockPosition,
       type: 'checkbox',
       checked: config.locked,
       click: (item) => {
@@ -305,20 +326,24 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '打开设置…',
+      label: tr.openSettings,
       click: () => openSettingsWindow(),
     },
     {
-      label: '重启采集器',
+      label: tr.resetTotals,
+      click: () => collector?.resetTrafficTotals(),
+    },
+    {
+      label: tr.restartCollector,
       click: () => collector?.restart(),
     },
     {
-      label: '重置窗口位置',
+      label: tr.resetPosition,
       click: () => resetWidgetPosition(),
     },
     { type: 'separator' },
     {
-      label: '退出',
+      label: tr.quit,
       click: () => {
         isQuitting = true;
         app.quit();
@@ -337,7 +362,7 @@ function createTray(): void {
       : icon.resize({ width: 22, height: 22 });
 
   tray = new Tray(trayIcon);
-  tray.setToolTip('Floating Monitor - 系统悬浮监控');
+  tray.setToolTip(getTranslations(config.language).tray.tooltip);
   tray.on('click', () => {
     if (!widgetWindow || widgetWindow.isDestroyed()) {
       createWidgetWindow();
@@ -374,6 +399,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('collector:restart', () => {
     collector?.restart();
   });
+  ipcMain.handle('collector:reset-totals', () => {
+    collector?.resetTrafficTotals();
+  });
   ipcMain.handle('window:open-settings', () => {
     openSettingsWindow();
   });
@@ -403,8 +431,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('widget:resize', (_event, size: { width: number; height: number }) => {
     if (!widgetWindow || widgetWindow.isDestroyed()) return;
-    const width = Math.max(120, Math.min(1400, Math.ceil(size.width)));
-    const height = Math.max(32, Math.min(1200, Math.ceil(size.height)));
+    const width = Math.max(120, Math.min(1600, Math.ceil(size.width)));
+    const height = Math.max(32, Math.min(1400, Math.ceil(size.height)));
     const bounds = widgetWindow.getBounds();
     if (Math.abs(bounds.width - width) >= 2 || Math.abs(bounds.height - height) >= 2) {
       widgetWindow.setBounds(
@@ -448,12 +476,22 @@ app.on('second-instance', () => {
   }
 });
 
-function getElectronMemoryBytes(): number {
+const logicalCpuCount = Math.max(1, os.cpus().length || 1);
+
+function getElectronSelfUsage(): AppSelfUsage {
   let totalKb = 0;
+  let totalRawCpu = 0;
   for (const metric of app.getAppMetrics()) {
     totalKb += metric.memory?.workingSetSize ?? 0;
+    const cpuVal = metric.cpu?.percentCPUUsage ?? 0;
+    if (Number.isFinite(cpuVal) && cpuVal > 0) {
+      totalRawCpu += cpuVal;
+    }
   }
-  return totalKb * 1024;
+  return {
+    bytes: totalKb * 1024,
+    cpuPercent: Math.min(100, Math.max(0, totalRawCpu / logicalCpuCount)),
+  };
 }
 
 app.whenReady().then(() => {
@@ -465,7 +503,7 @@ app.whenReady().then(() => {
     config,
     (snapshot: MetricsSnapshot) => broadcast('metrics:update', snapshot),
     (status: CollectorStatus) => broadcast('collector:status-changed', status),
-    getElectronMemoryBytes,
+    getElectronSelfUsage,
   );
   collector.start();
 

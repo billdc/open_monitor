@@ -1,3 +1,4 @@
+import { getTranslations } from '../../src/shared/i18n';
 import type {
   CollectorStatus,
   DisplayServer,
@@ -5,7 +6,12 @@ import type {
   MonitorConfig,
 } from '../../src/shared/types';
 import { ApiGlancesCollector } from './api';
-import { normalizeGlancesPayload, type RawGlancesPayload } from './normalizer';
+import {
+  CollectorRuntimeState,
+  normalizeGlancesPayload,
+  type AppSelfUsage,
+  type RawGlancesPayload,
+} from './normalizer';
 import { getRequiredPlugins, LocalGlancesCollector } from './stdout';
 
 export function detectDisplayServer(): DisplayServer {
@@ -29,32 +35,41 @@ function getCollectorFingerprint(config: MonitorConfig): string {
   });
 }
 
+function getSourceTargetFingerprint(config: MonitorConfig): string {
+  return JSON.stringify({
+    mode: config.source.mode,
+    apiUrl: config.source.apiUrl,
+  });
+}
+
 export class CollectorManager {
   private config: MonitorConfig;
   private localCollector: LocalGlancesCollector | null = null;
   private apiCollector: ApiGlancesCollector | null = null;
   private fingerprint = '';
+  private sourceTargetFp = '';
   private lastRaw: RawGlancesPayload | null = null;
   private latestSnapshot: MetricsSnapshot | null = null;
+  private runtimeState = new CollectorRuntimeState();
   private status: CollectorStatus;
   private onMetricsCb: (snapshot: MetricsSnapshot) => void;
   private onStatusCb: (status: CollectorStatus) => void;
-  private getAppMemoryCb?: () => number;
+  private getAppUsageCb?: () => AppSelfUsage;
 
   constructor(
     config: MonitorConfig,
     onMetrics: (snapshot: MetricsSnapshot) => void,
     onStatus: (status: CollectorStatus) => void,
-    getAppMemory?: () => number,
+    getAppUsage?: () => AppSelfUsage,
   ) {
     this.config = config;
     this.onMetricsCb = onMetrics;
     this.onStatusCb = onStatus;
-    this.getAppMemoryCb = getAppMemory;
+    this.getAppUsageCb = getAppUsage;
     this.status = {
       state: 'starting',
       mode: config.source.mode,
-      message: '初始化中…',
+      message: getTranslations(config.language).collector.initializing,
       target: '',
       platform: process.platform,
       displayServer: detectDisplayServer(),
@@ -63,18 +78,23 @@ export class CollectorManager {
 
   start(): void {
     this.fingerprint = getCollectorFingerprint(this.config);
+    const nextSourceFp = getSourceTargetFingerprint(this.config);
+    if (this.sourceTargetFp && this.sourceTargetFp !== nextSourceFp) {
+      this.runtimeState.resetAll();
+    }
+    this.sourceTargetFp = nextSourceFp;
     this.stopInner();
 
     if (this.config.source.mode === 'api') {
       this.apiCollector = new ApiGlancesCollector(this.config, {
-        onPayload: (raw) => this.handlePayload(raw),
+        onPayload: (raw) => this.handlePayload(raw, true),
         onStatus: (state, message, target, apiVersion) =>
           this.updateStatus({ state, mode: 'api', message, target, apiVersion }),
       });
       this.apiCollector.start();
     } else {
       this.localCollector = new LocalGlancesCollector(this.config, {
-        onPayload: (raw) => this.handlePayload(raw),
+        onPayload: (raw) => this.handlePayload(raw, true),
         onStatus: (state, message, target) =>
           this.updateStatus({ state, mode: 'local', message, target }),
       });
@@ -83,13 +103,37 @@ export class CollectorManager {
   }
 
   updateConfig(nextConfig: MonitorConfig): void {
+    const prevLang = this.config.language;
     this.config = nextConfig;
+
+    if (prevLang !== nextConfig.language && this.status.state === 'connected') {
+      const tr = getTranslations(nextConfig.language).collector;
+      const localizedMsg =
+        this.status.mode === 'api' && this.status.apiVersion
+          ? tr.apiConnected(this.status.apiVersion)
+          : tr.localRunning;
+      this.updateStatus({
+        state: this.status.state,
+        mode: this.status.mode,
+        message: localizedMsg,
+        target: this.status.target,
+        apiVersion: this.status.apiVersion,
+      });
+    }
+
     const nextFp = getCollectorFingerprint(nextConfig);
     if (nextFp !== this.fingerprint) {
       this.start();
     } else if (this.lastRaw) {
-      // Re-normalize immediately when filter options (network/disk/sensors) change
-      this.handlePayload(this.lastRaw);
+      // Re-normalize immediately without advancing session traffic accumulators
+      this.handlePayload(this.lastRaw, false);
+    }
+  }
+
+  resetTrafficTotals(): void {
+    this.runtimeState.resetTrafficTotals();
+    if (this.lastRaw) {
+      this.handlePayload(this.lastRaw, false);
     }
   }
 
@@ -120,11 +164,17 @@ export class CollectorManager {
     }
   }
 
-  private handlePayload(raw: RawGlancesPayload): void {
+  private handlePayload(raw: RawGlancesPayload, advanceCounters: boolean): void {
     this.lastRaw = raw;
-    const electronMemBytes =
-      this.config.modules.appMem && this.getAppMemoryCb ? this.getAppMemoryCb() : null;
-    const snapshot = normalizeGlancesPayload(raw, this.config, electronMemBytes);
+    const appUsage =
+      this.config.modules.appMem && this.getAppUsageCb ? this.getAppUsageCb() : null;
+    const snapshot = normalizeGlancesPayload(
+      raw,
+      this.config,
+      appUsage,
+      this.runtimeState,
+      advanceCounters,
+    );
     this.latestSnapshot = snapshot;
     this.onMetricsCb(snapshot);
   }

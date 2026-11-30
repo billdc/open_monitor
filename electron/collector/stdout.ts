@@ -4,6 +4,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type { Readable } from 'node:stream';
 import { app } from 'electron';
+import { getTranslations } from '../../src/shared/i18n';
 import type { MonitorConfig } from '../../src/shared/types';
 import type { RawGlancesPayload } from './normalizer';
 
@@ -206,7 +207,8 @@ export class LocalGlancesCollector {
       interval,
     );
 
-    this.callbacks.onStatus('starting', '正在启动本机 Glances 采集器…', resolvedLabel);
+    const tr = getTranslations(this.config.language).collector;
+    this.callbacks.onStatus('starting', tr.startingLocal, resolvedLabel);
 
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
@@ -221,7 +223,7 @@ export class LocalGlancesCollector {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.callbacks.onStatus('error', `无法启动 Glances: ${msg}`, resolvedLabel);
+      this.callbacks.onStatus('error', tr.localStartFailed(msg), resolvedLabel);
       this.scheduleRetry();
       return;
     }
@@ -249,7 +251,7 @@ export class LocalGlancesCollector {
           this.retryCount = 0;
           this.callbacks.onStatus(
             'connected',
-            '本机 Glances 运行中（无端口管道模式）',
+            getTranslations(this.config.language).collector.localRunning,
             resolvedLabel,
           );
         }
@@ -261,9 +263,10 @@ export class LocalGlancesCollector {
 
     child.on('error', (err) => {
       if (this.stopped) return;
+      const curTr = getTranslations(this.config.language).collector;
       const hint =
         (err as NodeJS.ErrnoException).code === 'ENOENT'
-          ? '未找到 Python/Glances，请在项目目录运行 uv sync'
+          ? curTr.localNotFound
           : err.message;
       this.callbacks.onStatus('error', hint, resolvedLabel);
       this.scheduleRetry();
@@ -275,9 +278,10 @@ export class LocalGlancesCollector {
         this.child = null;
       }
       const detail = stderrTail ? ` (${stderrTail})` : '';
+      const curTr = getTranslations(this.config.language).collector;
       this.callbacks.onStatus(
         'reconnecting',
-        `Glances 进程已退出 [${code ?? signal}]${detail}，即将重试…`,
+        curTr.localExited(String(code ?? signal ?? 'unknown'), detail),
         resolvedLabel,
       );
       this.scheduleRetry();

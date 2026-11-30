@@ -26,6 +26,19 @@ export function formatBytes(bytes: number): string {
   return `${Math.round(mb)}M`;
 }
 
+export function formatTrafficBytes(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)}B`;
+  const kb = safe / 1024;
+  if (kb < 1024) return `${kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)}K`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb >= 100 ? mb.toFixed(0) : mb.toFixed(1)}M`;
+  const gb = mb / 1024;
+  if (gb < 1024) return `${gb >= 100 ? gb.toFixed(0) : gb.toFixed(1)}G`;
+  const tb = gb / 1024;
+  return `${tb >= 100 ? tb.toFixed(0) : tb.toFixed(2)}T`;
+}
+
 export function formatPercent(value: number): string {
   const safe = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
   return `${safe >= 99.5 ? '100' : safe.toFixed(0)}%`;
