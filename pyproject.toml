@@ -1,0 +1,8 @@
+[project]
+name = "floating-monitor-collector"
+version = "0.1.0"
+description = "Local Glances collector environment for Floating Monitor"
+requires-python = ">=3.11"
+dependencies = [
+    "glances[gpu,web]>=4.3.0,<6.0.0",
+]

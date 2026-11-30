@@ -1,0 +1,20 @@
+# Python / uv local environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Node / Electron
+node_modules/
+dist/
+dist-electron/
+release/
+out/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Local runtime config (if portable mode used during dev)
+config.local.json
